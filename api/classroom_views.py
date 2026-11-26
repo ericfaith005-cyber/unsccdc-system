@@ -89,13 +89,17 @@ def _merge_settings(current, incoming):
     return settings
 
 
-def _session_payload(session):
+def _session_payload(session, request=None):
     return {
         "id": session.id,
         "title": session.title,
         "subject_name": session.subject_name,
         "class_name": session.class_name,
         "session_code": session.session_code,
+        "join_url": (
+            request.build_absolute_uri(f"/?classroom={session.session_code}")
+            if request else f"/?classroom={session.session_code}"
+        ),
         "room_name": session.room_name,
         "status": session.status,
         "host": {"id": session.host_staff_id, "name": session.host_staff.full_name},
@@ -133,7 +137,7 @@ def classroom_create(request):
         room_name=_make_room_name(),
         settings=_merge_settings(classroom_default_settings(), body.get("settings")),
     )
-    return _classroom_response({"status": "ok", "session": _session_payload(session)})
+    return _classroom_response({"status": "ok", "session": _session_payload(session, request)})
 
 
 @csrf_exempt
@@ -148,7 +152,37 @@ def classroom_info(request):
     session = ClassroomSession.objects.select_related("school", "host_staff").filter(session_code=code).first()
     if not session:
         return _classroom_response({"message": "Classroom code not found."}, 404)
-    return _classroom_response({"status": "ok", "session": _session_payload(session)})
+    return _classroom_response({"status": "ok", "session": _session_payload(session, request)})
+
+
+@csrf_exempt
+def classroom_active(request):
+    if request.method == "OPTIONS":
+        return _classroom_response({})
+    if request.method != "POST":
+        return _classroom_response({"message": "POST required."}, 405)
+
+    student, error = _student_from_body(_body(request))
+    if error:
+        return _classroom_response({"message": error}, 401)
+
+    sessions = ClassroomSession.objects.filter(
+        school=student.school,
+        status__in=[ClassroomSession.STATUS_WAITING, ClassroomSession.STATUS_LIVE],
+    ).select_related("school", "host_staff").filter(
+        class_name__iexact=student.current_class,
+    )
+    if student.stream:
+        streamed_sessions = ClassroomSession.objects.filter(
+            school=student.school,
+            status__in=[ClassroomSession.STATUS_WAITING, ClassroomSession.STATUS_LIVE],
+            class_name__iexact=f"{student.current_class} {student.stream}",
+        ).select_related("school", "host_staff")
+        sessions = (sessions | streamed_sessions).distinct()
+
+    return _classroom_response({
+        "sessions": [_session_payload(session, request) for session in sessions.order_by("-created_at")[:20]],
+    })
 
 
 @csrf_exempt

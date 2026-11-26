@@ -111,10 +111,13 @@
                 <td>
                     <div style="display: flex; align-items: center; gap: 15px;">
                         {% if s.photo %}
-                            <img src="data:image/jpeg;base64,{{ s.photo_data }}" 
-                            class="photo-thumb" 
-                            onclick="openStudio('data:image/jpeg;base64,{{ s.photo_data }}', '{{ s.full_name|upper }}')"
-                            onerror="this.src='https://via.placeholder.com/150';">
+                            <img src="{{ s.photo.url }}"
+                            class="photo-thumb"
+                            onclick="openStudio('{{ s.photo.url }}', '{{ s.full_name|upper }}')">
+                        {% elif s.photo_data %}
+                            <img src="data:image/jpeg;base64,{{ s.photo_data }}"
+                            class="photo-thumb"
+                            onclick="openStudio('data:image/jpeg;base64,{{ s.photo_data }}', '{{ s.full_name|upper }}')">
                         {% else %}
                             <div class="photo-thumb" style="background:#111; display:flex; align-items:center; justify-content:center;">
                                 <i class="fas fa-user-slash" style="color:#333"></i>
@@ -129,11 +132,15 @@
                     <button class="btn-action btn-view" onclick="openStudio('{{ s.photo.url }}', '{{ s.full_name|upper }}')">
                         <i class="fas fa-eye"></i> VIEW
                     </button>
+                    {% elif s.photo_data %}
+                    <button class="btn-action btn-view" onclick="openStudio('data:image/jpeg;base64,{{ s.photo_data }}', '{{ s.full_name|upper }}')">
+                        <i class="fas fa-eye"></i> VIEW
+                    </button>
                     {% endif %}
                     
                     <input type="file" id="input_{{ s.id }}" style="display: none;" onchange="syncPhotoToRegistry('{{ s.id }}')">
                     <button class="btn-action btn-upload" onclick="document.getElementById('input_{{ s.id }}').click()">
-                        <i class="fas fa-camera"></i> {% if s.photo %}REPLACE{% else %}UPLOAD{% endif %}
+                        <i class="fas fa-camera"></i> {% if s.photo or s.photo_data %}REPLACE{% else %}UPLOAD{% endif %}
                     </button>
                 </td>
             </tr>

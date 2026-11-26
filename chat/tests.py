@@ -1,11 +1,12 @@
 import json
+from datetime import timedelta
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from api.models import FeesTracker, Parent, School, Staff, Student
+from api.models import AcademicResult, Attendance, FeesTracker, Parent, School, Staff, Student, Subject
 from .broadcast import publish_broadcast
 from .models import ConnectionRequest, Conversation, DeviceToken, Message, SchoolConnectUser, StudentFeeQueryLog
 from .utils import translate_message
@@ -77,6 +78,69 @@ class FeeInquiryTests(TestCase):
         self.assertIn("UGX 375,000", response.json()["text"])
         self.assertIn("15 Nov 2026", response.json()["text"])
         self.assertTrue(StudentFeeQueryLog.objects.filter(user=self.user, verified=True).exists())
+
+    def test_parent_assistant_requires_prn_and_pin_then_returns_live_details_and_advice(self):
+        subject = Subject.objects.create(name="Mathematics")
+        AcademicResult.objects.create(
+            student=self.student,
+            subject=subject,
+            aoi_1=8,
+            mid_term=72,
+            eot_score=68,
+        )
+        attendance = Attendance.objects.create(student=self.student, status=True)
+        Attendance.objects.filter(pk=attendance.pk).update(
+            date=attendance.date - timedelta(days=1),
+        )
+        Attendance.objects.create(student=self.student, status=False)
+
+        denied = self.client.post(
+            reverse("school_connect:parent-assistant"),
+            data=json.dumps({
+                "student_prn_or_id": "PRN-TEST-1",
+                "parent_pin": "WRONG",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(denied.status_code, 401)
+        self.assertNotIn("500000", denied.content.decode())
+
+        verified = self.client.post(
+            reverse("school_connect:parent-assistant"),
+            data=json.dumps({
+                "student_prn_or_id": "PRN-TEST-1",
+                "parent_pin": "PARENT-TEST-1",
+            }),
+            content_type="application/json",
+        )
+
+        self.assertEqual(verified.status_code, 200)
+        payload = verified.json()
+        self.assertEqual(payload["student"]["name"], "TEST STUDENT")
+        self.assertEqual(payload["student"]["account_number"], self.student.account_number)
+        self.assertEqual(payload["student"]["parent"]["name"], "Test Parent")
+        self.assertEqual(payload["fees"]["balance"], "375000.00")
+        self.assertEqual(payload["attendance"]["present"], 1)
+        self.assertEqual(payload["attendance"]["absent"], 1)
+        self.assertEqual(payload["marks"][0]["aoi_1"], 8)
+        self.assertEqual(payload["marks"][0]["mid_term"], 72)
+        self.assertIn("Account number:", payload["answer"])
+        self.assertIn("UGX 375,000", payload["answer"])
+        self.assertIn("Mathematics", payload["answer"])
+        self.assertIn("AOI 1 8", payload["answer"])
+        self.assertIn("Learning advice", payload["answer"])
+
+        phone_lookup = self.client.post(
+            reverse("school_connect:parent-assistant"),
+            data=json.dumps({
+                "student_prn_or_id": "0700000001",
+                "parent_pin": "PARENT-TEST-1",
+                "question": "How can the learner improve in Mathematics?",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(phone_lookup.status_code, 200)
+        self.assertIn("20-30 minutes", phone_lookup.json()["answer"])
 
 
 class ConnectionRequestTests(TestCase):

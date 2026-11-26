@@ -56,6 +56,10 @@ class School(models.Model):
     director = models.CharField(max_length=255, blank=True, null=True)
     school_motto = models.CharField(max_length=255, blank=True, null=True)
     sector = models.CharField(max_length=20, choices=SECTOR_CHOICES, default='SECONDARY')
+    is_international_music_school = models.BooleanField(
+        default=False,
+        verbose_name="International music school",
+    )
     logo = models.ImageField(upload_to='logos/', null=True, blank=True)
     logo_data = models.TextField(null=True, blank=True) 
     keb_logo_data = models.TextField(null=True, blank=True)
@@ -755,8 +759,11 @@ class NationalBook(models.Model):
     title = models.CharField(max_length=255)
     author = models.CharField(max_length=255)
     price = models.DecimalField(max_digits=12, decimal_places=2, verbose_name="Price (UGX)")
+    rental_price = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name="Rental price (UGX)")
+    category = models.CharField(max_length=100, blank=True, default="General")
     description = models.TextField(blank=True)
     cover_image = models.ImageField(upload_to='books/covers/', null=True, blank=True)
+    preview_pdf = models.FileField(upload_to='books/previews/', null=True, blank=True)
     stock_available = models.IntegerField(default=100)
     is_active = models.BooleanField(default=True)
 

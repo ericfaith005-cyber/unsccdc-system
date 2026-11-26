@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from api.models import Parent, Staff, Student
-from .ai_assistant import process_fee_inquiry
+from .ai_assistant import process_fee_inquiry, process_parent_assistant_request
 from .broadcast import publish_broadcast
 from .models import ConnectionRequest, Conversation, DeviceToken, Message, SchoolConnectUser
 
@@ -234,6 +234,26 @@ def fee_inquiry(request):
         status = 401 if not request.user.is_authenticated else 403
         return JsonResponse({"detail": response_text}, status=status)
     return JsonResponse({"text": response_text})
+
+
+@require_POST
+def parent_assistant(request):
+    data = _json_body(request)
+    if data is None:
+        return JsonResponse({"detail": "Request body must be a JSON object."}, status=400)
+
+    result = process_parent_assistant_request(
+        identifier=data.get("student_prn_or_id", ""),
+        parent_pin=data.get("parent_pin", ""),
+        question=data.get("question", ""),
+        request_ip=request.META.get("REMOTE_ADDR"),
+    )
+    if not result["ok"]:
+        return JsonResponse(
+            {"detail": result.get("detail", "We could not verify that student record. Please check the account number and parent PIN, then try again.")},
+            status=401,
+        )
+    return JsonResponse(result)
 
 
 @require_POST

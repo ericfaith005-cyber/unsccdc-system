@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 from decimal import Decimal
@@ -7,11 +8,12 @@ from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.utils import timezone
 from django.core.signing import Signer
+from django.db import transaction
 from django.db.models import Q, Avg, Sum
 
 # 💎 THE Hub Hub Hub Hub REST FRAMEWORK Hub Hub Hub Hub 💎
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import viewsets, status
 from rest_framework.response import Response
@@ -20,6 +22,19 @@ from django.views.decorators.csrf import csrf_exempt
 from django.db.models import Sum, Count, Q, Avg
 from django.contrib.auth import get_user_model
 from .models import *
+
+
+def _student_photo_url(request, student):
+    if student.photo:
+        return request.build_absolute_uri(student.photo.url)
+
+    photo_data = (getattr(student, "photo_data", "") or "").strip()
+    if not photo_data:
+        return ""
+    if photo_data.startswith("data:image/"):
+        return photo_data
+    return f"data:image/jpeg;base64,{photo_data}"
+
 
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Table, TableStyle
@@ -214,12 +229,14 @@ class StudentViewSet(viewsets.ViewSet):
                     "sch_id": sch.school_account_id, 
                     "class": s.current_class, 
                     "curriculum": s.level_category,
-                    "photo": request.build_absolute_uri(s.photo.url) if s.photo else "", 
+                    "photo": _student_photo_url(request, s),
                     "parent_name": p_rec.full_name,
                     "school": {
                         "name": sch.name, 
                         "addr": sch.address, 
                         "motto": sch.school_motto, 
+                        "sector": sch.sector,
+                        "is_international_music_school": sch.is_international_music_school,
                         "uneb_no": sch.uneb_center_number, 
                         "school_code": sch.school_code, # 💎 ADDED
                         "dir": sch.director,
@@ -473,13 +490,9 @@ def staff_marks_engine(request):
 @api_view(['GET', 'POST'])
 def teacher_assignments(request):
     """Return the active teacher's assigned subjects, classes, and class/subject pairs."""
-    teacher_id = request.query_params.get('teacher_id') or request.data.get('teacher_id') or request.query_params.get('staff_id') or request.data.get('staff_id')
-    if not teacher_id:
-        return Response({"detail": "teacher_id is required."}, status=400)
-
-    staff = Staff.objects.filter(staff_id=teacher_id).first() or Staff.objects.filter(id=teacher_id).first()
+    staff = Staff.objects.filter(user=request.user).first()
     if not staff:
-        return Response({"detail": "Teacher not found."}, status=404)
+        return Response({"detail": "Authenticated staff profile not found."}, status=403)
 
     assignments = SubjectAssignment.objects.filter(staff=staff).select_related('subject', 'school').order_by('target_class', 'subject__name')
     subject_list = []
@@ -516,65 +529,155 @@ def teacher_assignments(request):
     })
 
 
+def _students_for_assignment(assignment):
+    target_class = assignment.target_class.strip()
+    class_parts = target_class.split(maxsplit=1)
+    class_name = class_parts[0]
+    class_filter = Q(current_class__iexact=target_class)
+    if len(class_parts) == 2:
+        class_filter |= Q(
+            current_class__iexact=class_name,
+            stream__iexact=class_parts[1],
+        )
+    return Student.objects.filter(school=assignment.school).filter(class_filter)
+
+
+@api_view(['GET'])
+def teacher_class_roster(request):
+    """Return only students enrolled in a class/subject assigned to the caller."""
+    staff = Staff.objects.filter(user=request.user).first()
+    assignment_id = request.query_params.get('assignment_id')
+    assessment_type = request.query_params.get('assessment_type', 'NORMAL_EXAM').upper()
+    assessment_field = request.query_params.get('assessment_field', 'eot_score')
+    if assessment_field == 'eot':
+        assessment_field = 'eot_score'
+    if not staff:
+        return Response({"detail": "Authenticated staff profile not found."}, status=403)
+    if assessment_type not in {'NORMAL_EXAM', 'KEB_MOCK'}:
+        return Response({"detail": "Unsupported assessment type."}, status=400)
+    if assessment_field not in {'aoi_1', 'aoi_2', 'mid_term', 'aoi_3', 'aoi_4', 'project_work', 'eot_score'}:
+        return Response({"detail": "Unsupported assessment field."}, status=400)
+
+    assignment = SubjectAssignment.objects.filter(
+        pk=assignment_id,
+        staff=staff,
+    ).select_related('school', 'subject').first()
+    if not assignment:
+        return Response({"detail": "Subject assignment not found for this staff member."}, status=404)
+
+    students = _students_for_assignment(assignment).order_by('full_name')
+    existing_results = {
+        result.student_id: result
+        for result in AcademicResult.objects.filter(
+            student__in=students,
+            subject=assignment.subject,
+            assessment_type=assessment_type,
+        )
+    }
+    return Response({
+        "assignment": {
+            "id": assignment.pk,
+            "subject_id": assignment.subject_id,
+            "subject": assignment.subject.name,
+            "class_name": assignment.target_class,
+            "school_name": assignment.school.name,
+        },
+        "students": [
+            {
+                "id": student.pk,
+                "account_number": student.account_number,
+                "name": student.full_name,
+                "class_name": student.current_class,
+                "score": getattr(existing_results.get(student.pk), assessment_field, None),
+            }
+            for student in students
+        ],
+    })
+
+
 @api_view(['POST'])
 def bulk_marks_upload(request):
     """Bulk-save marks for a selected class and subject using a single request."""
-    teacher_id = request.data.get('teacher_id') or request.data.get('staff_id')
+    staff = Staff.objects.filter(user=request.user).first()
+    assignment_id = request.data.get('assignment_id')
     subject_id = request.data.get('subject_id')
     class_name = request.data.get('class_name') or request.data.get('class')
     assessment_type = (request.data.get('assessment_type') or 'NORMAL_EXAM').upper()
+    assessment_field = str(request.data.get('assessment_field') or 'eot_score')
     marks = request.data.get('marks') or []
 
-    if not teacher_id or not subject_id or not class_name or not marks:
-        return Response({"detail": "teacher_id, subject_id, class_name, and marks are required."}, status=400)
-
-    staff = Staff.objects.filter(staff_id=teacher_id).first() or Staff.objects.filter(id=teacher_id).first()
     if not staff:
-        return Response({"detail": "Teacher not found."}, status=404)
+        return Response({"detail": "Authenticated staff profile not found."}, status=403)
+    if not assignment_id or not subject_id or not class_name or not marks:
+        return Response({"detail": "assignment_id, subject_id, class_name, and marks are required."}, status=400)
+    if assessment_type not in {'NORMAL_EXAM', 'KEB_MOCK'}:
+        return Response({"detail": "Unsupported assessment type."}, status=400)
 
-    try:
-        subject = Subject.objects.get(id=subject_id)
-    except Subject.DoesNotExist:
-        return Response({"detail": "Subject not found."}, status=404)
+    field_maximum = {
+        'aoi_1': 10,
+        'aoi_2': 10,
+        'mid_term': 100,
+        'aoi_3': 10,
+        'aoi_4': 10,
+        'project_work': 20,
+        'eot_score': 100,
+    }
+    if assessment_field not in field_maximum:
+        return Response({"detail": "Unsupported assessment field."}, status=400)
 
-    saved = 0
+    assignment = SubjectAssignment.objects.filter(
+        pk=assignment_id,
+        staff=staff,
+        subject_id=subject_id,
+        target_class__iexact=class_name,
+    ).first()
+    if not assignment:
+        return Response({"detail": "You are not assigned to this subject and class."}, status=403)
+
+    validated_marks = []
     for item in marks:
         if not isinstance(item, dict):
-            continue
-        student_ref = item.get('student_id') or item.get('student') or item.get('account_number')
+            return Response({"detail": "Each mark must be a student/score object."}, status=400)
+        student_ref = item.get('student_id') or item.get('account_number') or item.get('student')
         if student_ref is None:
-            continue
+            return Response({"detail": "Every mark requires a student_id or account_number."}, status=400)
 
-        student = Student.objects.filter(id=student_ref).first() or Student.objects.filter(account_number=str(student_ref)).first()
+        student_scope = _students_for_assignment(assignment)
+        student = None
+        if str(student_ref).isdigit():
+            student = student_scope.filter(pk=int(student_ref)).first()
+        if student is None:
+            student = student_scope.filter(account_number__iexact=str(student_ref)).first()
         if not student:
-            continue
-
-        if student.current_class and class_name and student.current_class.upper() != class_name.upper():
-            pass
-
-        result, _ = AcademicResult.objects.get_or_create(
-            student=student,
-            subject=subject,
-            assessment_type=assessment_type,
-        )
-        score = item.get('score', 0)
+            return Response({"detail": f"Student {student_ref} is not enrolled in the assigned class."}, status=400)
         try:
-            numeric_score = float(score)
+            numeric_score = float(item.get('score'))
         except (TypeError, ValueError):
-            numeric_score = 0.0
+            return Response({"detail": f"Invalid score for student {student.account_number}."}, status=400)
+        if not 0 <= numeric_score <= field_maximum[assessment_field]:
+            return Response({
+                "detail": f"{assessment_field} must be between 0 and {field_maximum[assessment_field]}."
+            }, status=400)
+        validated_marks.append((student, numeric_score))
 
-        result.eot_score = numeric_score
-        result.mid_term = numeric_score if assessment_type == 'KEB_MOCK' else result.mid_term
-        result.save()
-        saved += 1
+    with transaction.atomic():
+        for student, numeric_score in validated_marks:
+            result, _ = AcademicResult.objects.get_or_create(
+                student=student,
+                subject=assignment.subject,
+                assessment_type=assessment_type,
+            )
+            setattr(result, assessment_field, numeric_score)
+            result.save(update_fields=[assessment_field])
 
     return Response({
         'status': 'success',
         'teacher': staff.full_name,
-        'subject': subject.name,
-        'class_name': class_name,
+        'subject': assignment.subject.name,
+        'class_name': assignment.target_class,
         'assessment_type': assessment_type,
-        'saved': saved,
+        'assessment_field': assessment_field,
+        'saved': len(validated_marks),
     })
 
 
@@ -1584,18 +1687,76 @@ def staff_hub_auth(request):
         staff = Staff.objects.filter(full_name__iexact=name_in, secure_pin=pin_in).first()
 
         if staff:
+            from django.contrib.auth import get_user_model
+            from rest_framework.authtoken.models import Token
+
+            User = get_user_model()
+            user = staff.user
+            if user is None:
+                user, _ = User.objects.get_or_create(
+                    username=f"staff_{staff.staff_id}",
+                    defaults={"is_active": True},
+                )
+                staff.user = user
+                staff.save(update_fields=["user"])
+            token, _ = Token.objects.get_or_create(user=user)
             return sovereign_response({
                 "status": "authenticated",
                 "type": "staff",
+                "id": staff.staff_id,
+                "staff_id": staff.staff_id,
+                "token": token.key,
                 "name": staff.full_name,
                 "role": staff.get_role_display() if hasattr(staff, 'get_role_display') else "Staff",
-                "photo": request.build_absolute_uri(staff.photo.url) if staff.photo else "",
+                "photo": request.build_absolute_uri(staff.passport_photo.url) if staff.passport_photo else "",
+                "school": {
+                    "name": staff.school.name if staff.school else "National Hub",
+                    "motto": staff.school.school_motto if staff.school else "",
+                    "sector": staff.school.sector if staff.school else "",
+                    "verified": staff.school.is_verified if staff.school else False,
+                    "is_international_music_school": (
+                        staff.school.is_international_music_school
+                        if staff.school
+                        else False
+                    ),
+                },
                 "schools": [{"school_name": staff.school.name if staff.school else "National Hub"}]
             })
         
         return sovereign_response({'msg': 'Credentials Denied'}, status=401)
     except Exception as e:
         return sovereign_response({'msg': f'Internal Error: {str(e)}'}, status=500)
+
+
+@api_view(["PATCH"])
+@permission_classes([IsAuthenticated])
+def update_school_music_designation(request):
+    is_music_school = request.data.get("is_international_music_school")
+    if not isinstance(is_music_school, bool):
+        return Response(
+            {"detail": "is_international_music_school must be a boolean."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    staff = (
+        Staff.objects.filter(user=request.user)
+        .select_related("school")
+        .first()
+    )
+    if staff is None or staff.role != "DIRECTOR":
+        return Response(
+            {"detail": "Only the school director can update this setting."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    school = staff.school
+    school.is_international_music_school = is_music_school
+    school.save(update_fields=["is_international_music_school"])
+
+    return Response({
+        "is_international_music_school": school.is_international_music_school,
+    })
+
 
 # 📺 FIX FOR THE 404 NOT FOUND: /api/feed/
 @api_view(['GET'])
@@ -1901,6 +2062,12 @@ def pin_vault_auth(request):
                     else ""
                 ),
                 "verified": True,
+                "sector": school.sector if school else "",
+                "is_international_music_school": (
+                    school.is_international_music_school
+                    if school
+                    else False
+                ),
             },
 
             "finance": finance,
@@ -2476,17 +2643,7 @@ def pin_vault_auth(request):
         # 8. STUDENT PHOTO
         # ============================================================
 
-        photo_url = ""
-
-        if student.photo:
-            try:
-                photo_url = (
-                    request.build_absolute_uri(
-                        student.photo.url
-                    )
-                )
-            except Exception:
-                photo_url = ""
+        photo_url = _student_photo_url(request, student)
 
         # ============================================================
         # 9. FINAL PARENT DATA PACKAGE
@@ -2551,6 +2708,12 @@ def pin_vault_auth(request):
             "school": {
                 "name": school_name,
                 "motto": school_motto,
+                "sector": school.sector if school else "",
+                "is_international_music_school": (
+                    school.is_international_music_school
+                    if school
+                    else False
+                ),
             },
 
             # --------------------------------------------------------
@@ -8543,7 +8706,7 @@ def update_student_photo_ajax(request):
         if student_id and photo_file:
             student = get_object_or_404(Student, id=student_id)
             student.photo = photo_file
-            student.save()
+            student.save(update_fields=["photo"])
             return JsonResponse({"status": "success", "msg": f"Photo updated for {student.full_name}"})
             
     return JsonResponse({"status": "error", "msg": "Failed to sync photo"}, status=400)
@@ -8774,32 +8937,6 @@ def national_merit_view(request):
 
 from django.contrib.auth import login, get_user_model
 from django.db import transaction
-
-import base64
-
-def convert_to_base64(file):
-    """🛡️ THE Hub Hub Hub Hub Hub Hub Hub VECTOR ENCODER"""
-    try:
-        return base64.b64encode(file.read()).decode('utf-8')
-    except:
-        return None
-
-@login_required
-@csrf_exempt
-def update_student_photo_ajax(request):
-    if request.method == "POST":
-        student_id = request.POST.get('student_id')
-        photo_file = request.FILES.get('photo')
-        
-        if student_id and photo_file:
-            student = get_object_or_404(Student, id=student_id)
-            # 💎 ENCODE AND SAVE AS TEXT
-            encoded_string = convert_to_base64(photo_file)
-            student.photo_data = encoded_string
-            student.save()
-            return JsonResponse({"status": "success", "msg": f"Biometrics Linked for {student.full_name}"})
-            
-    return JsonResponse({"status": "error", "msg": "Sync Failed"}, status=400)
 
 from io import BytesIO
 from reportlab.lib.utils import ImageReader

@@ -1,10 +1,15 @@
 import json
+import mimetypes
 from decimal import Decimal
+from datetime import timedelta
 from django.http import JsonResponse
 from django.db import transaction
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from .models import EducationUploadAuthorization, EducationVideo, NationalBook, NationalBookOrder
+from rest_framework.authentication import TokenAuthentication
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from .models import EducationUploadAuthorization, EducationVideo, NationalBook, NationalBookOrder, SchoolPost, Staff
 
 def _body(request):
     try: return json.loads(request.body or '{}')
@@ -15,14 +20,35 @@ def _staff(request):
     return bool(u and u.is_authenticated and (u.is_staff or u.is_superuser))
 
 def _video(request,v):
-    return {'id':v.id,'title':v.title,'description':v.description,'video':request.build_absolute_uri(v.video_file.url) if v.video_file else '',
+    return {'id':v.id,'system_id':f'EDU-VIDEO-{v.id:08d}','title':v.title,'description':v.description,'video':request.build_absolute_uri(v.video_file.url) if v.video_file else '',
             'thumbnail':request.build_absolute_uri(v.thumbnail.url) if v.thumbnail else '','school':v.school.name,'subject':v.subject,
             'level':v.education_level,'class_name':v.class_name,'topic':v.topic,'teacher':v.teacher_name,'category':v.category,
-            'views':v.views_count,'saves':v.saves_count,'featured':v.is_featured}
+            'views':v.views_count,'saves':v.saves_count,'featured':v.is_featured,'source':'education_video',
+            'media_type':'video','media':request.build_absolute_uri(v.video_file.url) if v.video_file else '',
+            'created_at':v.created_at.isoformat()}
+
+def _school_post(request,post):
+    media_url=request.build_absolute_uri(post.media_file.url) if post.media_file else ''
+    content_type=mimetypes.guess_type(post.media_file.name)[0] if post.media_file else None
+    return {'id':post.id,'system_id':f'SCHOOL-POST-{post.id:08d}','title':post.title,
+            'description':post.description or '','video':media_url,'media':media_url,
+            'media_type':'video' if content_type and content_type.startswith('video/') else 'image',
+            'school':post.school.name,'school_name':post.school.name,'likes':post.likes_count,
+            'verified':post.verified,'source':'school_post','created_at':post.date.isoformat()}
 
 def education_stream(request):
-    qs=EducationVideo.objects.filter(moderation_status='APPROVED').select_related('school').order_by('-is_featured','-approved_at','-created_at')[:100]
-    return JsonResponse([_video(request,x) for x in qs],safe=False)
+    videos=EducationVideo.objects.filter(moderation_status='APPROVED').select_related('school').order_by('-approved_at','-created_at')[:100]
+    posts=SchoolPost.objects.select_related('school').order_by('-date')[:100]
+    items=[_video(request,item) for item in videos]
+    items.extend(_school_post(request,item) for item in posts)
+    items.sort(
+        key=lambda item: (
+            item.get('featured', False),
+            item['created_at'],
+        ),
+        reverse=True,
+    )
+    return JsonResponse(items[:100],safe=False)
 
 def education_verify_code(request):
     if request.method!='POST': return JsonResponse({'detail':'POST required'},status=405)
@@ -30,6 +56,31 @@ def education_verify_code(request):
     try: a=EducationUploadAuthorization.objects.select_related('school').get(code=code)
     except EducationUploadAuthorization.DoesNotExist: return JsonResponse({'valid':False,'detail':'Invalid authorization code'},status=404)
     return JsonResponse({'valid':a.is_valid(),'school':a.school.name,'status':a.status,'expires_at':a.expires_at,'uploads_remaining':max(0,a.max_uploads-a.uploads_used)})
+
+@api_view(['POST'])
+@authentication_classes([TokenAuthentication])
+@permission_classes([IsAuthenticated])
+def education_issue_upload_code(request):
+    staff = Staff.objects.filter(user=request.user).select_related('school').first()
+    if not staff:
+        return JsonResponse({'detail': 'Staff account required.'}, status=403)
+
+    authorization = EducationUploadAuthorization.objects.create(
+        school=staff.school,
+        code=EducationUploadAuthorization.generate_code(),
+        expires_at=timezone.now() + timedelta(hours=24),
+        max_uploads=1,
+        notes=f'Issued to staff member {staff.staff_id} from the app.',
+    )
+    return JsonResponse(
+        {
+            'code': authorization.code,
+            'school': staff.school.name,
+            'expires_at': authorization.expires_at.isoformat(),
+            'uploads_remaining': 1,
+        },
+        status=201,
+    )
 
 @csrf_exempt
 def education_upload(request):

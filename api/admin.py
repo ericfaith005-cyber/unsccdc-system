@@ -1,5 +1,6 @@
 import json 
 from django.contrib import admin
+from datetime import timedelta
 from django.db.models import Sum
 from django.http import HttpResponse
 from django.utils import timezone
@@ -456,7 +457,18 @@ class SchoolAdmin(admin.ModelAdmin):
 
     fieldsets = (
         ('🏢 INSTITUTIONAL PROFILE', {
-            'fields': ('logo', 'logo_preview', 'name', 'director', 'address', 'district', 'school_motto', 'uneb_center_number')
+            'fields': (
+                'logo',
+                'logo_preview',
+                'name',
+                'director',
+                'address',
+                'district',
+                'school_motto',
+                'sector',
+                'is_international_music_school',
+                'uneb_center_number',
+            )
         }),
         ('📟 GATEWAY INSTRUCTIONS', {
             'fields': ('ussd_instructions',)
@@ -974,12 +986,36 @@ from . import classroom_admin
 
 @admin.register(EducationUploadAuthorization)
 class EducationUploadAuthorizationAdmin(admin.ModelAdmin):
-    list_display=('school','code','status','expires_at','uploads_used','max_uploads')
-    list_filter=('status','school')
-    search_fields=('code','school__name')
+    list_display = ('school', 'code', 'status', 'expires_at', 'uploads_used', 'max_uploads', 'created_at', 'last_used_at')
+    list_filter = ('status', 'school')
+    search_fields = ('code', 'school__name', 'notes')
+    actions = ('reset_selected_upload_codes',)
+
+    @admin.action(description='Reset selected codes (replace code and restore one upload)')
+    def reset_selected_upload_codes(self, request, queryset):
+        for authorization in queryset:
+            code = EducationUploadAuthorization.generate_code()
+            while EducationUploadAuthorization.objects.filter(code=code).exclude(pk=authorization.pk).exists():
+                code = EducationUploadAuthorization.generate_code()
+
+            authorization.code = code
+            authorization.status = 'ACTIVE'
+            authorization.expires_at = timezone.now() + timedelta(hours=24)
+            authorization.max_uploads = 1
+            authorization.uploads_used = 0
+            authorization.last_used_at = None
+            authorization.revoked_at = None
+            authorization.save(update_fields=(
+                'code', 'status', 'expires_at', 'max_uploads', 'uploads_used',
+                'last_used_at', 'revoked_at',
+            ))
+
+admin.site.register(EducationUploadAuthorization, EducationUploadAuthorizationAdmin)
 
 @admin.register(EducationVideo)
 class EducationVideoAdmin(admin.ModelAdmin):
     list_display=('title','school','subject','moderation_status','views_count','saves_count','is_featured')
     list_filter=('moderation_status','category','education_level','is_featured')
     search_fields=('title','topic','teacher_name','school__name')
+
+admin.site.register(EducationVideo, EducationVideoAdmin)

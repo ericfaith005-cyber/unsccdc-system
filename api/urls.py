@@ -1,4 +1,4 @@
-from .education_market_api import education_stream, education_verify_code, education_upload, education_view, education_save, education_moderate, book_market, book_create_order, book_deposit_confirm, book_order_status, book_dispatch
+from .education_market_api import education_stream, education_verify_code, education_issue_upload_code, education_upload, education_view, education_save, education_moderate, book_market, book_create_order, book_deposit_confirm, book_order_status, book_dispatch
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from . import views 
@@ -9,7 +9,7 @@ router = DefaultRouter()
 router.register(r'students', views.StudentViewSet, basename='studenthub')
 router.register(r'staff', views.StaffViewSet, basename='staffhub')
 
-from .classroom_views import classroom_create, classroom_info, classroom_join_request, classroom_join_status, classroom_requests, classroom_decision, classroom_settings, classroom_end, classroom_token, classroom_recording_list
+from .classroom_views import classroom_create, classroom_info, classroom_join_request, classroom_join_status, classroom_requests, classroom_decision, classroom_settings, classroom_end, classroom_token, classroom_recording_list, classroom_active
 
 urlpatterns = [
     # 🏛️ 2. THE Hub Hub ENTERPRISE COMMAND CENTER (WEB UI TABS)
@@ -28,6 +28,7 @@ urlpatterns = [
     path('bursar-stream/<int:school_id>/', views.bursar_notification_stream, name='bursar_stream'),
     path('staff-marks-engine/', views.staff_marks_engine, name='staff_marks_engine'),
     path('academic/teacher-assignments/', views.teacher_assignments, name='teacher_assignments'),
+    path('academic/class-roster/', views.teacher_class_roster, name='teacher_class_roster'),
     path('academic/bulk-marks/', views.bulk_marks_upload, name='bulk_marks_upload'),
     path('staff/wallet/balance/', views.staff_wallet_balance, name='staff_wallet_balance'),
     path('staff/wallet/withdraw/', views.staff_wallet_withdraw, name='staff_wallet_withdraw'),
@@ -98,6 +99,7 @@ urlpatterns = [
     path('authorize-pin/', views.pin_vault_auth),
     path('classroom/token/', classroom_token),
     path('staff-portal-auth/', views.staff_hub_auth),
+    path('school/music-profile/', views.update_school_music_designation, name='school_music_profile'),
     path('auth/login/', views.UnifiedImperialAuth.as_view()),
     path('v2/auth/unified-login/', views.UnifiedUSDCAuth.as_view(), name='unified_login'),
     path('feed/', views.get_national_feed, name='national_feed'), # 💎 ADD THIS LINE
@@ -123,6 +125,7 @@ urlpatterns = [
 urlpatterns += [
     path('classroom/create/', classroom_create),
     path('classroom/info/', classroom_info),
+    path('classroom/active/', classroom_active),
     path('classroom/join-request/', classroom_join_request),
     path('classroom/join-status/', classroom_join_status),
     path('classroom/requests/', classroom_requests),
@@ -133,8 +136,10 @@ urlpatterns += [
 ]
 urlpatterns += [
     path('education/stream/', education_stream),
+    path('education/issue-upload-code/', education_issue_upload_code),
     path('education/verify-upload-code/', education_verify_code),
     path('education/upload/', education_upload),
+    path('videos/upload/', education_upload),
     path('education/<int:pk>/view/', education_view),
     path('education/<int:pk>/save/', education_save),
     path('education/<int:pk>/moderate/', education_moderate),
