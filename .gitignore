@@ -22,3 +22,9 @@ get-pip.py
 # Build files
 build/
 dist/
+
+# Local databases and backups
+*.sqlite3
+*.db
+*.backup_*
+*classroom2_backup_*
