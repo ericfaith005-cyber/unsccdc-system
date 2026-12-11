@@ -2649,6 +2649,8 @@ def pin_vault_auth(request):
         # 9. FINAL PARENT DATA PACKAGE
         # ============================================================
 
+        school = student.school
+
         school_name = (
             student.school.name
             if student.school
