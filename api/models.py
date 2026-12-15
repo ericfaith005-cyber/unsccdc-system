@@ -1076,17 +1076,18 @@ class EducationVideo(models.Model):
     )
 
     video_file = models.FileField(
-    upload_to="education/videos/",
-    storage=VideoMediaCloudinaryStorage()
-)
+        upload_to="education/videos/",
+        storage=VideoMediaCloudinaryStorage()
+    )
 
-  thumbnail = models.ImageField(
-    upload_to="education/thumbnails/",
-    storage=MediaCloudinaryStorage(),
-    null=True,
-    blank=True,
-)
+    thumbnail = models.ImageField(
+        upload_to="education/thumbnails/",
+        storage=MediaCloudinaryStorage(),
+        null=True,
+        blank=True,
+    )
 
+    
     subject = models.CharField(
         max_length=100,
         blank=True,
