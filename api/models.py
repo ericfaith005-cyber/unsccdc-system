@@ -1,5 +1,9 @@
 # --- 💎 SURGERY: RESTORING IMPERIAL IMPORTS 💎 ---
-
+from cloudinary_storage.storage import (
+    MediaCloudinaryStorage,
+    VideoMediaCloudinaryStorage,
+)
+from .cloudinary_storages import ExploreMediaCloudinaryStorage
 import random
 import string
 import datetime # 💎 CRITICAL: Needed for the Year in Staff ID
@@ -372,7 +376,10 @@ class SchoolPost(models.Model):
     school = models.ForeignKey(School, on_delete=models.CASCADE)
     title = models.CharField(max_length=255)
     description = models.TextField(blank=True, null=True) # FOR CLEAR TIKTOK HD
-    media_file = models.FileField(upload_to='feed/')
+    media_file = models.FileField(
+    upload_to='feed/',
+    storage=ExploreMediaCloudinaryStorage()
+)
     likes_count = models.IntegerField(default=0)
     verified = models.BooleanField(default=True)
     date = models.DateTimeField(auto_now_add=True)
@@ -1069,14 +1076,16 @@ class EducationVideo(models.Model):
     )
 
     video_file = models.FileField(
-        upload_to="education/videos/"
-    )
+    upload_to="education/videos/",
+    storage=VideoMediaCloudinaryStorage()
+)
 
-    thumbnail = models.ImageField(
-        upload_to="education/thumbnails/",
-        null=True,
-        blank=True,
-    )
+  thumbnail = models.ImageField(
+    upload_to="education/thumbnails/",
+    storage=MediaCloudinaryStorage(),
+    null=True,
+    blank=True,
+)
 
     subject = models.CharField(
         max_length=100,
