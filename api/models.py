@@ -367,7 +367,10 @@ class BioAndCareer(models.Model):
     student = models.OneToOneField(Student, on_delete=models.CASCADE, related_name='bio'); future_career = models.CharField(max_length=255, default="Leader"); challenges_faced = models.TextField(default="None"); student_inspiration = models.TextField(default="Uganda")
 
 class NationalTopPerformer(models.Model):
-    name = models.CharField(max_length=255); school_name = models.CharField(max_length=255); score = models.CharField(max_length=50); photo = models.ImageField(upload_to='performers/')
+    name = models.CharField(max_length=255); school_name = models.CharField(max_length=255); score = models.CharField(max_length=50); photo = models.ImageField(
+        upload_to='performers/',
+        storage=MediaCloudinaryStorage()
+    )
 
 class SchoolPost(models.Model):
     TYPES = [('PRIMARY', 'Primary School'), ('SECONDARY', 'Secondary School')]
