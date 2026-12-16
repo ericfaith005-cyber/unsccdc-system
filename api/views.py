@@ -26,7 +26,13 @@ from .models import *
 
 def _student_photo_url(request, student):
     if student.photo:
-        return request.build_absolute_uri(student.photo.url)
+        from django.urls import reverse
+        return request.build_absolute_uri(
+            reverse(
+                "private_media_gateway",
+                args=["student", student.pk, "photo"]
+            )
+        )
 
     photo_data = (getattr(student, "photo_data", "") or "").strip()
     if not photo_data:
@@ -1708,7 +1714,15 @@ def staff_hub_auth(request):
                 "token": token.key,
                 "name": staff.full_name,
                 "role": staff.get_role_display() if hasattr(staff, 'get_role_display') else "Staff",
-                "photo": request.build_absolute_uri(staff.passport_photo.url) if staff.passport_photo else "",
+                "photo": (
+                    request.build_absolute_uri(
+                        reverse(
+                            "private_media_gateway",
+                            args=["staff", staff.pk, "passport_photo"]
+                        )
+                    )
+                    if staff.passport_photo else ""
+                ),
                 "school": {
                     "name": staff.school.name if staff.school else "National Hub",
                     "motto": staff.school.school_motto if staff.school else "",
@@ -2039,13 +2053,7 @@ def pin_vault_auth(request):
             "stream": student.stream,
             "level_category": student.level_category,
 
-            "photo": (
-                request.build_absolute_uri(
-                    student.photo.url
-                )
-                if student.photo
-                else ""
-            ),
+            "photo": _student_photo_url(request, student),
 
             "parent": {
                 "name": parent.full_name,
@@ -2189,6 +2197,25 @@ def pin_vault_auth(request):
                 {"msg": "Invalid parent PIN."},
                 status=401
             )
+
+        # ============================================================
+        # 1A. ISSUE REAL PARENT API TOKEN
+        # ============================================================
+        User = get_user_model()
+        user = parent.user
+        if user is None:
+            username = f"parent_{parent.pk}"
+            user, _ = User.objects.get_or_create(
+                username=username,
+                defaults={"is_active": True},
+            )
+            parent.user = user
+            parent.save(update_fields=["user"])
+        elif not user.is_active:
+            return sovereign_response({"msg": "Parent account is inactive."}, status=403)
+
+        from rest_framework.authtoken.models import Token
+        parent_token, _ = Token.objects.get_or_create(user=user)
 
         # ============================================================
         # 2. REAL FEES
@@ -2673,6 +2700,7 @@ def pin_vault_auth(request):
             "status": "authenticated",
             "role": "PARENT",
             "type": "parent",
+            "token": parent_token.key,
 
             # --------------------------------------------------------
             # Identity
@@ -9251,7 +9279,7 @@ def passlip_html_preview(request, student_id):
 
     return render(request, 'admin/passlip_preview_snippet.html', {
         'student': student, 'results': results, 'res_tier': res_tier,
-        'photo_url': student.photo.url if student.photo else "https://via.placeholder.com/150"
+        'photo_url': _student_photo_url(request, student) or "https://via.placeholder.com/150"
     })
 
 import json
@@ -9370,45 +9398,138 @@ class UnifiedUSDCAuth(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
-        role_type = request.data.get('login_mode') # 'staff' or 'parent'
-        identifier = request.data.get('id_code')   # PRN for parents, Name for staff
-        pin = str(request.data.get('pin')).strip()
+        from django.contrib.auth import get_user_model
+        from django.urls import reverse
+        from rest_framework.authtoken.models import Token
+
+        User = get_user_model()
+
+        role_type = request.data.get("login_mode")
+        identifier = request.data.get("id_code")
+        pin = str(request.data.get("pin") or "").strip()
 
         try:
-            if role_type == 'staff':
-                # 🕵️ Search Existing Staff Registry
-                user_obj = Staff.objects.filter(full_name__iexact=identifier, secure_pin=pin).first()
-                if not user_obj:
-                    return Response({"msg": "Staff Credentials Denied"}, status=401)
-                
-                payload = {
-                    "token": "usdc_stf_" + user_obj.staff_id,
-                    "role": user_obj.role,
-                    "display_name": user_obj.full_name,
-                    "photo_url": user_obj.passport_photo.url if user_obj.passport_photo else None,
-                    "school_context": user_obj.school
-                }
+            if role_type == "staff":
+                member = Staff.objects.filter(
+                    full_name__iexact=identifier,
+                    secure_pin=pin
+                ).select_related("user", "school").first()
 
-            else: # Parent Mode
-                # 🕵️ Search Existing Parent/Student Link
-                student = Student.objects.filter(payment_code=identifier).first()
-                if student and student.parent_link and student.parent_link.unique_code == pin:
-                    payload = {
-                        "token": "usdc_par_" + student.account_number,
-                        "role": "PARENT",
-                        "display_name": student.parent_link.full_name,
-                        "photo_url": student.photo.url if student.photo else None,
-                        "school_context": student.school
-                    }
+                if not member:
+                    return Response(
+                        {"msg": "Staff Credentials Denied"},
+                        status=401
+                    )
+
+                if member.user_id:
+                    user = member.user
                 else:
-                    return Response({"msg": "Identity Mismatch in Registry"}, status=401)
+                    user, _ = User.objects.get_or_create(
+                        username=f"stf_{member.staff_id}",
+                        defaults={"is_active": True}
+                    )
+                    member.user = user
+                    member.save(update_fields=["user"])
 
-            # Return the finalized Identity Packet
-            serializer = UserIdentitySerializer(payload, context={'request': request})
+                if not user.is_active:
+                    return Response(
+                        {"msg": "Staff account is inactive."},
+                        status=403
+                    )
+
+                photo_url = None
+                if member.passport_photo:
+                    photo_url = reverse(
+                        "private_media_gateway",
+                        args=["staff", member.pk, "passport_photo"]
+                    )
+
+                role = member.role
+                display_name = member.full_name
+                school = member.school
+
+            elif role_type == "parent":
+                student = Student.objects.filter(
+                    payment_code=identifier
+                ).select_related(
+                    "parent_link", "school"
+                ).first()
+
+                if not (
+                    student
+                    and student.parent_link
+                    and student.parent_link.unique_code == pin
+                ):
+                    return Response(
+                        {"msg": "Identity Mismatch in Registry"},
+                        status=401
+                    )
+
+                parent = student.parent_link
+
+                if parent.user_id:
+                    user = parent.user
+                else:
+                    username = (
+                        f"par_{parent.phone_number}"
+                        if parent.phone_number
+                        else f"parent_{parent.pk}"
+                    )
+                    user, _ = User.objects.get_or_create(
+                        username=username,
+                        defaults={"is_active": True}
+                    )
+                    parent.user = user
+                    parent.save(update_fields=["user"])
+
+                if not user.is_active:
+                    return Response(
+                        {"msg": "Parent account is inactive."},
+                        status=403
+                    )
+
+                photo_url = None
+                if student.photo:
+                    photo_url = reverse(
+                        "private_media_gateway",
+                        args=["student", student.pk, "photo"]
+                    )
+
+                role = "PARENT"
+                display_name = parent.full_name
+                school = student.school
+
+            else:
+                return Response(
+                    {"msg": "Invalid login mode."},
+                    status=400
+                )
+
+            token, _ = Token.objects.get_or_create(user=user)
+
+            payload = {
+                "token": token.key,
+                "role": role,
+                "display_name": display_name,
+                "photo_url": photo_url,
+                "school_context": school
+            }
+
+            serializer = UserIdentitySerializer(
+                payload,
+                context={"request": request}
+            )
             return Response(serializer.data)
 
-        except Exception as e:
-            return Response({"msg": f"System Error: {str(e)}"}, status=500)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "Unified USDC authentication failed"
+            )
+            return Response(
+                {"msg": "Authentication service temporarily unavailable."},
+                status=500
+            )
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -11101,3 +11222,151 @@ def classroom_token(request):
             },
             status=500,
         )
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def private_media_gateway(request, model_type, object_id, field_name):
+    """Serve confidential media after checking the requester's permissions."""
+    import os
+    import requests
+    from django.http import FileResponse, StreamingHttpResponse
+    from django.shortcuts import get_object_or_404
+    from .cloudinary_storages import PrivateMediaCloudinaryStorage
+
+    student_fields = {
+        "photo", "birth_certificate", "ple_result_slip",
+        "uce_result_slip", "admission_letter",
+    }
+    staff_fields = {"passport_photo", "national_id_copy", "cv_pdf"}
+    school_fields = {"chairman_signature"}
+
+    user = request.user
+    requester_staff = getattr(user, "staff_profile", None)
+    requester_parent = getattr(user, "parent_profile", None)
+
+    if model_type == "student" and field_name in student_fields:
+        obj = get_object_or_404(
+            Student.objects.select_related("school", "parent_link"),
+            pk=object_id,
+        )
+        same_school = bool(
+            requester_staff and requester_staff.school_id == obj.school_id
+        )
+        is_parent = bool(
+            requester_parent and obj.parent_link_id == requester_parent.pk
+        )
+        senior_staff = bool(
+            same_school
+            and requester_staff.role in ("DIRECTOR", "HEADTEACHER")
+        )
+
+        allowed = user.is_superuser or is_parent
+        if field_name == "photo":
+            allowed = allowed or same_school
+        else:
+            allowed = allowed or senior_staff
+
+    elif model_type == "staff" and field_name in staff_fields:
+        obj = get_object_or_404(
+            Staff.objects.select_related("school", "user"),
+            pk=object_id,
+        )
+        same_school = bool(
+            requester_staff and requester_staff.school_id == obj.school_id
+        )
+        is_self = bool(obj.user_id and obj.user_id == user.pk)
+        senior_staff = bool(
+            same_school
+            and requester_staff.role in ("DIRECTOR", "HEADTEACHER")
+        )
+        allowed = user.is_superuser or is_self or senior_staff
+
+    elif model_type == "school" and field_name in school_fields:
+        obj = get_object_or_404(School, pk=object_id)
+        same_school = bool(
+            requester_staff and requester_staff.school_id == obj.pk
+        )
+        senior_staff = bool(
+            same_school
+            and requester_staff.role in ("DIRECTOR", "HEADTEACHER")
+        )
+        allowed = user.is_superuser or senior_staff
+
+    else:
+        return Response({"detail": "Media resource not found."}, status=404)
+
+    if not allowed:
+        return Response(
+            {"detail": "You are not authorized to access this file."},
+            status=403,
+        )
+
+    file_field = getattr(obj, field_name, None)
+    if not file_field:
+        return Response({"detail": "File not found."}, status=404)
+
+    filename = os.path.basename(file_field.name).replace('"', "")
+    is_image = file_field.field.get_internal_type() == "ImageField"
+
+    if isinstance(file_field.storage, PrivateMediaCloudinaryStorage):
+        from cloudinary.utils import cloudinary_url
+
+        resource_type = "image" if is_image else "raw"
+        try:
+            signed_url, _ = cloudinary_url(
+                file_field.name,
+                resource_type=resource_type,
+                type="authenticated",
+                sign_url=True,
+                secure=True,
+            )
+            upstream = requests.get(
+                signed_url, stream=True, timeout=(10, 45)
+            )
+            if upstream.status_code != 200:
+                upstream.close()
+                return Response(
+                    {"detail": "Private file could not be retrieved."},
+                    status=502,
+                )
+
+            content_type = upstream.headers.get(
+                "Content-Type", "application/octet-stream"
+            )
+
+            def file_chunks():
+                try:
+                    for chunk in upstream.iter_content(chunk_size=65536):
+                        if chunk:
+                            yield chunk
+                finally:
+                    upstream.close()
+
+            response = StreamingHttpResponse(
+                file_chunks(), content_type=content_type
+            )
+            response["Content-Disposition"] = (
+                "inline" if is_image else "attachment"
+            )
+
+        except requests.RequestException:
+            return Response(
+                {"detail": "Private media service is temporarily unavailable."},
+                status=502,
+            )
+
+    else:
+        try:
+            response = FileResponse(
+                file_field.open("rb"),
+                as_attachment=not is_image,
+                filename=filename,
+            )
+        except (OSError, ValueError):
+            return Response(
+                {"detail": "File could not be opened."}, status=404
+            )
+
+    response["Cache-Control"] = "private, no-store, max-age=0"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response

@@ -494,7 +494,7 @@ class SchoolAdmin(admin.ModelAdmin):
 
     def signature_preview(self, obj):
         if obj.chairman_signature:
-            return mark_safe(f'<img src="{obj.chairman_signature.url}" width="150" style="background:white; border:1px solid #ccc;"/>')
+            return "Private signature file — protected access required."
         return "No Signature"
 
     actions = ['approve_selected_schools']

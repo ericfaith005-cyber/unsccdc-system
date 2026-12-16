@@ -3,7 +3,10 @@ from cloudinary_storage.storage import (
     MediaCloudinaryStorage,
     VideoMediaCloudinaryStorage,
 )
-from .cloudinary_storages import ExploreMediaCloudinaryStorage
+from .cloudinary_storages import (
+    ExploreMediaCloudinaryStorage,
+    PrivateMediaCloudinaryStorage,
+)
 import random
 import string
 import datetime # 💎 CRITICAL: Needed for the Year in Staff ID
@@ -106,9 +109,13 @@ class School(models.Model):
     stamp_color = models.CharField(max_length=20, default="#002366")
 
     # ✍️ AUTHORIZATION
-    keb_logo = models.ImageField(upload_to='logos/keb/', null=True, blank=True)
-    chairman_signature = models.ImageField(upload_to='signatures/', null=True, blank=True)
-
+    keb_logo = models.ImageField(
+    upload_to='logos/keb/',
+    storage=MediaCloudinaryStorage(),
+    null=True,
+    blank=True
+)
+    chairman_signature = models.ImageField(upload_to='signatures/', storage=PrivateMediaCloudinaryStorage(), null=True, blank=True)
     # 📟 USSD
     ussd_instructions = models.TextField(default="Dial *165#...")
 
@@ -189,16 +196,15 @@ class Student(models.Model):
     stream = models.CharField(max_length=50, default="North")
     account_number = models.CharField(max_length=30, unique=True, editable=False)
     school = models.ForeignKey('School', on_delete=models.CASCADE, related_name='students_in_school')
-    photo = models.ImageField(upload_to='students/photos/', null=True, blank=True)
+    photo = models.ImageField(upload_to='students/photos/', storage=PrivateMediaCloudinaryStorage(), null=True, blank=True)
     photo_data = models.TextField(null=True, blank=True)
     level_category = models.CharField(max_length=20, default='UCE_NEW')
 
     # OFFICIAL DOCUMENT VAULT
-    birth_certificate = models.FileField(upload_to='docs/birth/', null=True, blank=True)
-    ple_result_slip = models.FileField(upload_to='docs/ple/', null=True, blank=True)
-    uce_result_slip = models.FileField(upload_to='docs/uce/', null=True, blank=True)
-    admission_letter = models.FileField(upload_to='docs/admission/', null=True, blank=True)
-
+    birth_certificate = models.FileField(upload_to='docs/birth/', storage=PrivateMediaCloudinaryStorage(), null=True, blank=True)
+    ple_result_slip = models.FileField(upload_to='docs/ple/', storage=PrivateMediaCloudinaryStorage(), null=True, blank=True)
+    uce_result_slip = models.FileField(upload_to='docs/uce/', storage=PrivateMediaCloudinaryStorage(), null=True, blank=True)
+    admission_letter = models.FileField(upload_to='docs/admission/', storage=PrivateMediaCloudinaryStorage(), null=True, blank=True)
     # INITIAL COMMITMENT
     initial_deposit = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     is_active = models.BooleanField(default=True, verbose_name="Active in Registry")
@@ -325,10 +331,10 @@ class Staff(models.Model):
 
     full_name = models.CharField(max_length=255)
     user = models.OneToOneField(User, on_delete=models.CASCADE, null=True, blank=True, related_name='staff_profile')
-    passport_photo = models.ImageField(upload_to='staff/photos/', null=True, blank=True)
-    national_id_copy = models.ImageField(upload_to='staff/ids/', null=True, blank=True)
-    cv_pdf = models.FileField(upload_to='staff/cvs/', null=True, blank=True)
-    
+    passport_photo = models.ImageField(upload_to='staff/photos/', storage=PrivateMediaCloudinaryStorage(), null=True, blank=True)
+    national_id_copy = models.ImageField(upload_to='staff/ids/', storage=PrivateMediaCloudinaryStorage(), null=True, blank=True)
+    cv_pdf = models.FileField(upload_to='staff/cvs/', storage=PrivateMediaCloudinaryStorage(), null=True, blank=True)
+
     # SYSTEM ACCESS
     staff_id = models.CharField(max_length=50, unique=True, editable=False, blank=True)
     secure_pin = models.CharField(max_length=4, editable=False, blank=True)
@@ -592,7 +598,10 @@ class Book(models.Model):
     title = models.CharField(max_length=255)
     author = models.CharField(max_length=255)
     price = models.DecimalField(max_digits=12, decimal_places=2)
-    cover_image = models.ImageField(upload_to='books/')
+    cover_image = models.ImageField(
+    upload_to='books/',
+    storage=MediaCloudinaryStorage()
+)
     description = models.TextField()
     stock_quantity = models.IntegerField(default=0)
 
@@ -782,7 +791,12 @@ class NationalBook(models.Model):
     rental_price = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name="Rental price (UGX)")
     category = models.CharField(max_length=100, blank=True, default="General")
     description = models.TextField(blank=True)
-    cover_image = models.ImageField(upload_to='books/covers/', null=True, blank=True)
+    cover_image = models.ImageField(
+    upload_to='books/covers/',
+    storage=MediaCloudinaryStorage(),
+    null=True,
+    blank=True
+)
     preview_pdf = models.FileField(upload_to='books/previews/', null=True, blank=True)
     stock_available = models.IntegerField(default=100)
     is_active = models.BooleanField(default=True)

@@ -97,6 +97,7 @@ urlpatterns = [
     path('passlip-preview-html/<str:student_id>/', views.passlip_html_preview, name='passlip_preview_html'),
     path('verify-identity/', views.student_identity_gate),
     path('authorize-pin/', views.pin_vault_auth),
+    path('private-media/<str:model_type>/<int:object_id>/<str:field_name>/', views.private_media_gateway, name='private_media_gateway'),
     path('classroom/token/', classroom_token),
     path('staff-portal-auth/', views.staff_hub_auth),
     path('school/music-profile/', views.update_school_music_designation, name='school_music_profile'),
