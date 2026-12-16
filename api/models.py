@@ -64,7 +64,12 @@ class School(models.Model):
         default=False,
         verbose_name="International music school",
     )
-    logo = models.ImageField(upload_to='logos/', null=True, blank=True)
+    logo = models.ImageField(
+    upload_to='logos/',
+    storage=MediaCloudinaryStorage(),
+    null=True,
+    blank=True
+)
     logo_data = models.TextField(null=True, blank=True) 
     keb_logo_data = models.TextField(null=True, blank=True)
     signature_data = models.TextField(null=True, blank=True)
@@ -621,7 +626,12 @@ class SystemSettings(models.Model):
     academic_year = models.IntegerField(default=2026)
     current_term = models.CharField(max_length=10, choices=[('1','Term 1'),('2','Term 2'),('3','Term 3')])
     maintenance_mode = models.BooleanField(default=False)
-    system_logo = models.ImageField(upload_to='system/')
+    system_logo = models.ImageField(
+    upload_to='logos/',
+    storage=MediaCloudinaryStorage(),
+    null=True,
+    blank=True
+)
 
     class Meta:
         verbose_name = "Global System Settings"
